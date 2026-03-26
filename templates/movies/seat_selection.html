@@ -39,7 +39,7 @@
           <div class="alert alert-danger text-center">{{ error }}</div>
           {% endif %}
 
-          <form method="POST" action="{% url 'book_seats' theater.id %}">
+          <form method="POST" action="{% url 'reserve_seats' theater.id %}">
             {% csrf_token %}
 
             <div class="d-flex justify-content-center flex-wrap mb-4">
@@ -169,6 +169,12 @@
       }
     });
   });
+</script>
+
+<script>
+setTimeout(() => {
+  location.reload();
+}, 20000);
 </script>
 
 {% endblock %}

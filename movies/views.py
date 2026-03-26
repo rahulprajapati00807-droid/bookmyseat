@@ -9,8 +9,89 @@ from datetime import timedelta
 from .services import release_expired_reservations
 from django.contrib import messages
 from django.db import transaction
+from django.db.models import Count, Sum, F
+from django.contrib.admin.views.decorators import staff_member_required
 
 
+
+@login_required
+def reserve_seats(request, theater_id):
+
+    theater = get_object_or_404(Theater, id=theater_id)
+
+    selected_seats = request.POST.getlist("seats")
+
+    if not selected_seats:
+        messages.error(request, "Select seats first")
+        return redirect("book_seats", theater_id=theater.id)
+
+    reserved_ids = []
+
+    with transaction.atomic():
+
+        for seat_id in selected_seats:
+
+            seat = Seat.objects.select_for_update().get(
+                id=seat_id,
+                theater=theater
+            )
+
+            # already booked
+            if seat.status == "booked":
+                continue
+
+            # reserved by someone else
+            if seat.status == "reserved" and not seat.is_reserved_expired():
+                continue
+
+            # ✅ reserve seat for 5 minutes
+            seat.status = "reserved"
+            seat.reserved_until = timezone.now() + timedelta(minutes=5)
+            seat.save()
+
+            reserved_ids.append(seat.id)
+
+    # store in session
+    request.session["reserved_seats"] = reserved_ids
+
+    return redirect("confirm_booking", theater_id=theater.id)
+
+
+@staff_member_required
+def admin_dashboard(request):
+
+    # TOTAL BOOKINGS
+    total_bookings = Booking.objects.count()
+
+    # TOTAL REVENUE
+    total_revenue = Booking.objects.aggregate(
+        revenue=Sum(F('theater__price'))
+    )['revenue'] or 0
+
+    # MOST POPULAR MOVIES
+    popular_movies = (
+        Booking.objects
+        .values('movie__name')
+        .annotate(total=Count('id'))
+        .order_by('-total')[:5]
+    )
+
+    # BUSIEST THEATERS
+    busiest_theaters = (
+        Booking.objects
+        .values('theater__name')
+        .annotate(total=Count('id'))
+        .order_by('-total')[:5]
+    )
+
+    context = {
+        "total_bookings": total_bookings,
+        "total_revenue": total_revenue,
+        "popular_movies": list(popular_movies),
+        "busiest_theaters": list(busiest_theaters),
+    }
+
+    return render(request, "admin/dashboard.html", context)
 
 def movie_list(request):
     search_query = request.GET.get('search')
@@ -52,7 +133,7 @@ def theater_list(request, movie_id):
 @login_required(login_url='/login/')
 def book_seats(request, theater_id):
 
-    # release expired seats first
+    # ✅ release expired reservations first
     release_expired_reservations()
 
     theater = get_object_or_404(Theater, id=theater_id)
@@ -61,25 +142,31 @@ def book_seats(request, theater_id):
     if request.method == "POST":
 
         selected_seats = request.POST.getlist("seats")
-        print(selected_seats)
 
-        # ✅ no seat selected
+        # ✅ No seat selected
         if not selected_seats:
             messages.error(request, "Please select at least one seat.")
             return redirect("book_seats", theater_id=theater.id)
 
-        last_booking = None
         error_seats = []
+        last_booking = None
 
-        # prevent race condition
+        # ✅ Prevent race conditions
         with transaction.atomic():
 
-            for seat_id in selected_seats:
+            # 🔥 LOCK ALL SELECTED SEATS AT ONCE (Performance Fix)
+            locked_seats = Seat.objects.select_for_update().filter(
+                id__in=selected_seats,
+                theater=theater
+            )
 
-                seat = Seat.objects.select_for_update().get(
-                    id=seat_id,
-                    theater=theater
-                )
+            # ✅ Security check (prevent fake seat IDs)
+            if locked_seats.count() != len(selected_seats):
+                messages.error(request, "Invalid seat selection.")
+                return redirect("book_seats", theater_id=theater.id)
+
+            for seat in locked_seats:
+
                 print("Seat status:", seat.status)
 
                 # already booked
@@ -93,6 +180,7 @@ def book_seats(request, theater_id):
                     continue
 
                 try:
+                    # ✅ Create booking
                     booking = Booking.objects.create(
                         user=request.user,
                         seat=seat,
@@ -100,17 +188,20 @@ def book_seats(request, theater_id):
                         movie=theater.movie
                     )
 
+                    # ✅ Create ticket
                     ticket = Ticket.objects.create(booking=booking)
-                    print("BOOKING CREATED:", booking)
 
-                    # mark seat booked
+                    # ✅ Update seat efficiently
                     seat.status = "booked"
                     seat.reserved_until = None
-                    seat.save()
+                    seat.save(update_fields=["status", "reserved_until"])
 
-                    # send email
-                    if request.user.email:
-                        send_ticket_email(request.user, booking, ticket)
+                    # ✅ Send email safely (won’t break booking)
+                    try:
+                        if request.user.email:
+                            send_ticket_email(request.user, booking, ticket)
+                    except Exception as e:
+                        print("Email failed:", e)
 
                     last_booking = booking
 
@@ -118,15 +209,14 @@ def book_seats(request, theater_id):
                     error_seats.append(seat.seat_number)
                     print("ERROR OCCURRED:", e)
 
-        # show failed seats
+        # ✅ Show failed seats
         if error_seats:
             messages.error(
                 request,
                 f"Already booked/reserved: {', '.join(error_seats)}"
             )
-            print(last_booking)
 
-        # success redirect
+        # ✅ Success redirect
         if last_booking:
             messages.success(request, "Booking successful!")
             return redirect("ticket", booking_id=last_booking.id)

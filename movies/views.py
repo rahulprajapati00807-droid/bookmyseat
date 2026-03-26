@@ -49,11 +49,10 @@ def theater_list(request, movie_id):
 
 # ✅ BOOK SEATS + AUTO TICKET
 
-
 @login_required(login_url='/login/')
 def book_seats(request, theater_id):
 
-    # ✅ release expired reservations first
+    # release expired seats first
     release_expired_reservations()
 
     theater = get_object_or_404(Theater, id=theater_id)
@@ -62,18 +61,17 @@ def book_seats(request, theater_id):
     if request.method == "POST":
 
         selected_seats = request.POST.getlist("seats")
+        print(selected_seats)
 
+        # ✅ no seat selected
         if not selected_seats:
-            return render(request, "movies/seat_selection.html", {
-                "theaters": theater,
-                "seats": seats,
-                "error": "No seat selected"
-            })
+            messages.error(request, "Please select at least one seat.")
+            return redirect("book_seats", theater_id=theater.id)
 
         last_booking = None
         error_seats = []
 
-        # ✅ ATOMIC TRANSACTION (prevents race condition)
+        # prevent race condition
         with transaction.atomic():
 
             for seat_id in selected_seats:
@@ -82,17 +80,15 @@ def book_seats(request, theater_id):
                     id=seat_id,
                     theater=theater
                 )
+                print("Seat status:", seat.status)
 
-                # ✅ if already booked
+                # already booked
                 if seat.status == "booked":
                     error_seats.append(seat.seat_number)
                     continue
 
-                # ✅ if reserved by someone else
-                if (
-                    seat.status == "reserved"
-                    and not seat.is_reserved_expired()
-                ):
+                # reserved by someone else
+                if seat.status == "reserved" and not seat.is_reserved_expired():
                     error_seats.append(seat.seat_number)
                     continue
 
@@ -100,40 +96,48 @@ def book_seats(request, theater_id):
                     booking = Booking.objects.create(
                         user=request.user,
                         seat=seat,
-                        movie=theater.movie,
-                        theater=theater
+                        theater=theater,
+                        movie=theater.movie
                     )
 
-                    # ✅ create ticket
                     ticket = Ticket.objects.create(booking=booking)
+                    print("BOOKING CREATED:", booking)
 
-                    # ✅ mark booked
+                    # mark seat booked
                     seat.status = "booked"
                     seat.reserved_until = None
                     seat.save()
 
-                    # ✅ send email
+                    # send email
                     if request.user.email:
                         send_ticket_email(request.user, booking, ticket)
 
                     last_booking = booking
 
-                except IntegrityError:
+                except IntegrityError as e:
                     error_seats.append(seat.seat_number)
+                    print("ERROR OCCURRED:", e)
 
+        # show failed seats
         if error_seats:
             messages.error(
                 request,
                 f"Already booked/reserved: {', '.join(error_seats)}"
             )
+            print(last_booking)
 
+        # success redirect
         if last_booking:
+            messages.success(request, "Booking successful!")
             return redirect("ticket", booking_id=last_booking.id)
 
+        return redirect("book_seats", theater_id=theater.id)
+
     return render(request, "movies/seat_selection.html", {
-        "theaters": theater,
+        "theater": theater,
         "seats": seats
     })
+    
     
     
 # ✅ TICKET VIEW
@@ -163,6 +167,7 @@ def ticket_view(request, booking_id):
 def confirm_booking(request, theater_id):
 
     theater = get_object_or_404(Theater, id=theater_id)
+    
 
     # seats stored during reservation
     reserved_ids = request.session.get("reserved_seats")

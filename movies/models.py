@@ -79,8 +79,6 @@ class Booking(models.Model):
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE)
     
     booked_at = models.DateTimeField(auto_now_add=True)
-    class Meta:
-        unique_together = ('seat', 'theater')
 
     def __str__(self):
         return f"{self.user.username} - {self.seat.seat_number}"

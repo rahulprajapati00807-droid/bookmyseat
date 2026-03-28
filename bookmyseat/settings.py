@@ -62,8 +62,8 @@ EMAIL_HOST = 'smtp.gmail.com'
 EMAIL_PORT = 587
 EMAIL_USE_TLS = True
 
-EMAIL_HOST_USER = 'pp2358296@gmail.com'
-EMAIL_HOST_PASSWORD = 'lgzpsmzrqdplrvgf'
+EMAIL_HOST_USER = 'rahulprajapati00807@gmail.com'
+EMAIL_HOST_PASSWORD = 'dcknsohnswpnxijf'
 
 DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
 
